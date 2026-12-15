@@ -65,6 +65,7 @@ flags:
 - `-c|--config-options <string>`: extra arguments for the process the service container runs, not docker flags; use mount for mounts
 - `-C|--custom-env <string>`: semi-colon delimited environment variables to start the service with
 - `--definition <string>`: the definition to run the service on, instead of the one its image and version resolve to
+- `--enabled-plugins <string>`: a comma-separated list of the plugins the datastore runs, or all for every plugin its image ships, for datastores that choose their plugins (default: the datastore's default list)
 - `-i|--image <string>`: the image name to start the service with
 - `-I|--image-version <string>`: the image version to start the service with
 - `-N|--initial-network <string>`: the initial network to attach the service to
@@ -137,6 +138,12 @@ The config options are handed to the process the container runs, not to docker, 
 dokku nats:create lollipop --volume /var/lib/dokku/data/storage/lollipop:/opt/extra:ro
 ```
 
+The definition's own volumes can be mounted at another path in the container, for an image that keeps its data somewhere else, with --volume-target, which may be repeated.
+
+```shell
+dokku nats:create lollipop --volume-target config=/srv/nats
+```
+
 The service passwords are generated unless they are given. A datastore without a root password refuses --root-password rather than dropping it.
 
 ```shell
@@ -200,6 +207,7 @@ flags:
 - `--databases`: show the databases an app can be linked to in the service, space separated
 - `--definition`: show the definition the service was created with
 - `--dsn`: show the service DSN
+- `--enabled-plugins`: show the plugins the service runs, all when it runs every plugin its image ships
 - `--export-args`: show the extra arguments every export of the service is run with
 - `--expose-host`: show the host the exposed DSN names
 - `--expose-mode`: show whether exposed ports are published through an ambassador or directly by the service container
@@ -637,6 +645,18 @@ Go back to publishing the exposed ports through an ambassador container:
 dokku nats:set lollipop expose-mode
 ```
 
+Mount one of the definition's volumes at another path in the container, for an image that keeps its data somewhere else. Each volume is named by where it lives in the service directory (config), and several are separated by spaces:
+
+```shell
+dokku nats:set lollipop volume-targets config=/srv/nats
+```
+
+Go back to mounting every volume where the definition does:
+
+```shell
+dokku nats:set lollipop volume-targets
+```
+
 > NOTE: a network, a log setting, a restart policy, a volume target, the config options, the custom environment, the memory limit or the shared memory size reaches the container the next time one is built, and set warns that it does. nats:restart keeps the container it has, so use nats:stop and then nats:start on a service that is already running.
 > NOTE: a port-bind-address or port-source-range reaches an exposed service with nats:reexpose, which replaces the container publishing its ports and leaves the service container running.
 > NOTE: an expose-mode, or a port-bind-address for a service exposed directly, reaches an exposed service with nats:reexpose, which stops and starts a running service after asking. It also reaches the service the next time it is restarted, or stopped and started.
@@ -698,6 +718,7 @@ Replace every mount the service has with the ones given:
 dokku nats:mount --replace lollipop /srv/a:/opt/a:ro /srv/b:/opt/b
 ```
 
+> NOTE: a mount cannot land where one of the definition's volumes is mounted, which for a volume moved with the volume-targets property is where it was moved to.
 > NOTE: a mount reaches the container the next time one is built. nats:restart keeps the container it has, so use nats:stop and then nats:start on a service that is already running.
 
 ### remove one or all mounts from the service container
@@ -1050,6 +1071,12 @@ Moving across a major version has to be asked for by name, because it is not a t
 dokku nats:upgrade lollipop --volume /var/lib/dokku/data/storage/lollipop:/opt/extra:ro
 ```
 
+A service keeps the volume targets it has unless --volume-target is passed, which replaces them, and an upgrade onto a definition that does not mount a volume the service moved is refused before the old container is taken away. --volume-target "" puts every volume back where the new definition mounts it.
+
+```shell
+dokku nats:upgrade lollipop --volume-target ""
+```
+
 A service keeps its memory limit unless --memory is passed, and --memory 0 removes it.
 
 ```shell
@@ -1131,6 +1158,7 @@ Every setting a service has after it is created, other than its image, its mount
 | `port-source-range` | the only IP address or CIDR the exposed ports accept clients from | after `nats:reexpose` |
 | `expose-host` | the host the exposed dsn names | immediately |
 | `expose-mode` | `direct` to publish the exposed ports on the service container rather than through an ambassador | after `nats:reexpose` |
+| `volume-targets` | the container paths the definition's volumes are mounted at in place of its own | after `nats:stop` and `nats:start` |
 | `config-options` | extra arguments for the process the service container runs | after `nats:stop` and `nats:start` |
 | `custom-env` | semicolon-delimited environment variables the container is run with | after `nats:stop` and `nats:start` |
 | `memory` | the container memory limit in megabytes, `0` for no limit | after `nats:stop` and `nats:start` |
@@ -1168,6 +1196,16 @@ The image has to name a tag or a digest. A different image reaches an exposed se
 A service is waited on until it answers on its port after it is created, cloned, started, restarted, upgraded or exposed. If it takes longer than that to start - on a slow host, or with an image that does more on its first boot - the command fails with `ERROR: unable to connect`.
 
 To wait longer for every nats service on the host, set the `wait-timeout` global property to a number of seconds with `dokku nats:set --global wait-timeout 120`. To wait longer for a single service, set its `wait-timeout` property with `dokku nats:set` or pass `--wait-timeout` to `create`, `clone` or `upgrade`. The service's own setting is used first, then the global property, then the datastore's default.
+
+### Moving where a service's volumes are mounted
+
+Each volume a service mounts is named by the directory it lives in under the service's own directory, and is mounted where the datastore's definition says. To mount one somewhere else in the container, for an image that keeps its data at another path, set the service's `volume-targets` property with `dokku nats:set`, or pass `--volume-target` to `create`, `clone` or `upgrade`. Each is written as `<volume>=<container-path>`, several separated by spaces, and `dokku nats:info lollipop --volume-targets` shows the ones a service moved.
+
+| Definition | Volume | Mounted at |
+| --- | --- | --- |
+| nats | config | `/etc/nats` |
+
+Moving a volume changes where it is mounted, not where the image reads and writes. The datastore's own commands and the paths it is started with follow the volume, but an image that keeps writing to its own path writes into the container rather than into the volume, and what it writes is lost when the container is rebuilt, so only move a volume to where the image expects its data. The data stays in the same directory on the host, and a move reaches the container the next time one is built, so use `dokku nats:stop` and then `dokku nats:start` on a running service. An upgrade onto a definition that does not mount a volume the service moved is refused until the move is cleared or replaced.
 
 ### Disabling `docker image pull` calls
 
