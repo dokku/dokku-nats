@@ -4,21 +4,45 @@ services:
     image: "{{ .Image }}:{{ .ImageVersion }}"
 
     # arguments to the image's own entrypoint rather than a program of its own.
-    # The credentials are on the command line because that is where the bash
-    # plugin put them and where nats reads them from without a config file.
+    # The credentials are read from a config file rather than given as --user
+    # and --pass, where every user on the host could read the password in the
+    # process list for as long as the service runs. The path follows the config
+    # volume, so a service that moved it still starts on its own file
     command:
-      - --user
-      - "{{ .ServiceName }}"
-      - --pass
-      - "{{ .Secret.password }}"
+      - --config
+      - "{{ .Target.config }}/dokku.conf"
 
-    # no volumes: this is the core nats server without jetstream, so it holds
-    # nothing across a restart and has nothing to dump
+    # the config alone: this is the core nats server without jetstream, so it
+    # holds nothing across a restart and has nothing to dump
+    volumes:
+      - type: bind
+        source: "{{ .HostRoot }}/config"
+        target: /etc/nats
+
+    # written each time the container is made, so that a new password reaches
+    # it when the container is made again for it, and a service made before
+    # the file existed is given one. Readable by its owner alone, which the
+    # server, running as root, reads it past
+    configs:
+      - source: credentials
+        target: /etc/nats/dokku.conf
+        mode: "0600"
+        rewrite: true
 
     ports:
       - name: native
         target: 4222
         primary: true
+
+# quoted, since a value nats reads bare, or from a variable, is parsed as
+# whatever it looks like, so a password of digits would be read as a number
+configs:
+  credentials:
+    content: |
+      authorization {
+        user: {{ .ServiceName | printf "%q" }}
+        password: {{ .Secret.password | printf "%q" }}
+      }
 
 x-dokku:
   plugin: nats
